@@ -1,0 +1,142 @@
+name: Build APK azmi888
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: "Link server azmi888 (harus https://, contoh https://chat.domainkamu.com)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      SERVER_URL: ${{ inputs.server_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Buat proyek aplikasi
+        run: |
+          set -e
+          mkdir -p app/www app/assets
+          cd app
+          cat > package.json <<'EOF'
+          {
+            "name": "azmi888",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/core": "^6.1.2",
+              "@capacitor/android": "^6.1.2"
+            },
+            "devDependencies": {
+              "@capacitor/cli": "^6.1.2",
+              "@capacitor/assets": "^3.0.5"
+            }
+          }
+          EOF
+          node -e '
+          const u = process.env.SERVER_URL.trim().replace(/\/+$/, "");
+          if (!/^https:\/\//.test(u)) { console.error("Link server harus diawali https://"); process.exit(1); }
+          require("fs").writeFileSync("capacitor.config.json", JSON.stringify({
+            appId: "com.azmi888.app",
+            appName: "azmi888",
+            webDir: "www",
+            backgroundColor: "#0A0A0B",
+            server: { url: u, cleartext: false },
+            android: { backgroundColor: "#0A0A0B" }
+          }, null, 2));
+          '
+          echo '<!doctype html><meta name="viewport" content="width=device-width"><body style="background:#0A0A0B;color:#E6CF9A;font-family:serif">azmi888' > www/index.html
+
+      - name: Buat ikon aplikasi
+        working-directory: app
+        run: |
+          pip install pillow -q --break-system-packages || true
+          python3 - <<'EOF' || echo "Ikon dilewati"
+          from PIL import Image, ImageDraw, ImageFont
+          S = 1024
+          def font(size):
+              for p in ["/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+                        "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf"]:
+                  try:
+                      return ImageFont.truetype(p, size)
+                  except Exception:
+                      pass
+              return ImageFont.load_default()
+          def draw_text(img):
+              d = ImageDraw.Draw(img)
+              f = font(330)
+              b = d.textbbox((0, 0), "888", font=f)
+              w, h = b[2] - b[0], b[3] - b[1]
+              d.text(((S - w) / 2 - b[0], (S - h) / 2 - b[1]), "888", font=f, fill=(230, 207, 154, 255))
+          bg = Image.new("RGBA", (S, S), (10, 10, 11, 255))
+          bg.save("assets/icon-background.png")
+          fg = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+          draw_text(fg)
+          fg.save("assets/icon-foreground.png")
+          only = bg.copy()
+          draw_text(only)
+          only.save("assets/icon-only.png")
+          EOF
+
+      - name: Pasang Capacitor dan Android
+        working-directory: app
+        run: |
+          npm install
+          npx cap add android
+          npx @capacitor/assets generate --android || echo "Ikon bawaan dipakai"
+
+      - name: Atur izin kamera, mikrofon, dan warna bar
+        working-directory: app
+        run: |
+          python3 - <<'EOF'
+          import re
+          m = "android/app/src/main/AndroidManifest.xml"
+          s = open(m, encoding="utf-8").read()
+          names = ["CAMERA", "RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS"]
+          perms = "".join('<uses-permission android:name="android.permission.%s" />\n    ' % n for n in names)
+          if "RECORD_AUDIO" not in s:
+              s = s.replace("<application", perms + "<application", 1)
+          open(m, "w", encoding="utf-8").write(s)
+          st = "android/app/src/main/res/values/styles.xml"
+          t = open(st, encoding="utf-8").read()
+          add = '\n        <item name="android:statusBarColor">#0A0A0B</item>\n        <item name="android:navigationBarColor">#0A0A0B</item>'
+          t = re.sub(r'(<style name="AppTheme\.NoActionBar"[^>]*>)', lambda x: x.group(1) + add, t, count=1)
+          open(st, "w", encoding="utf-8").write(t)
+          EOF
+
+      - name: Bangun APK
+        working-directory: app
+        run: |
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../azmi888.apk
+
+      - name: Simpan APK sebagai file unduhan
+        uses: actions/upload-artifact@v4
+        with:
+          name: azmi888-apk
+          path: app/azmi888.apk
+
+      - name: Terbitkan APK di Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: azmi888 APK #${{ github.run_number }}
+          files: app/azmi888.apk
